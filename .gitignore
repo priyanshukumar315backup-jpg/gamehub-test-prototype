@@ -1,0 +1,16 @@
+# Build outputs
+build/
+*.xex
+*.elf
+*.o
+*.obj
+*.a
+
+# Runtime and build logs
+*.log
+
+# OS and editor temporary files
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
