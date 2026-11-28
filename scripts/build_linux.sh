@@ -35,7 +35,7 @@ if [ ! -x "$PREFIX/bin/powerpc-xsdk-elf-gcc" ]; then
     echo "=== Building powerpc-xsdk-elf toolchain (this takes several minutes on first run) ==="
     (
         cd "$XSDK_DIR"
-        PREFIX="$PREFIX" WORK="$WORK" JOBS="$JOBS" tools/toolchain/build.sh
+            PREFIX="$PREFIX" WORK="$WORK" JOBS="$JOBS" bash tools/toolchain/build.sh
     )
     rm -rf "$WORK"
 else
