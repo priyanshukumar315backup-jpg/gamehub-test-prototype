@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Reproducible Linux build script for GameHub Test (Xbox 360 .xex via xenosworks/xsdk).
-# Tested target OS per xsdk documentation: Debian 13 (or compatible Linux with CMake >= 3.25, Python >= 3.11).
+# Reproducible Linux build script for GameHub & GameHub Test (Xbox 360 .xex via xenosworks/xsdk).
+# Builds gamehub_test.xex (preserved baseline) and gamehub.xex as SEPARATE targets.
 set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,7 +11,9 @@ WORK="${WORK:-$HOME/xsdk-gcc-work}"
 JOBS="${JOBS:-$(nproc)}"
 XSDK_COMMIT="${XSDK_COMMIT:-}"
 
-echo "=== GameHub Test Build Configuration ==="
+export PATH="$PREFIX/bin:$PATH"
+
+echo "=== GameHub Build Configuration ==="
 echo "PROJECT_DIR : $PROJECT_DIR"
 echo "XSDK_DIR    : $XSDK_DIR"
 echo "PREFIX      : $PREFIX"
@@ -35,7 +37,7 @@ if [ ! -x "$PREFIX/bin/powerpc-xsdk-elf-gcc" ]; then
     echo "=== Building powerpc-xsdk-elf toolchain (this takes several minutes on first run) ==="
     (
         cd "$XSDK_DIR"
-            PREFIX="$PREFIX" WORK="$WORK" JOBS="$JOBS" bash tools/toolchain/build.sh
+        PREFIX="$PREFIX" WORK="$WORK" JOBS="$JOBS" bash tools/toolchain/build.sh
     )
     rm -rf "$WORK"
 else
@@ -68,14 +70,21 @@ fi
 echo "=== Building xsdk ==="
 make -C "$XSDK_DIR" -j "$JOBS" TOOLCHAIN="$PREFIX/bin/powerpc-xsdk-elf-"
 
-# 5. Build GameHub Test (.xex)
-echo "=== Configuring and building gamehub_test.xex ==="
+# 5. Configure CMake once, then build BOTH targets separately
+echo "=== Configuring CMake (RelWithDebInfo) ==="
 cmake -S "$PROJECT_DIR" -B "$PROJECT_DIR/build" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$XSDK_DIR/cmake/xsdk.cmake" \
     -DXSDK_TOOLCHAIN="$PREFIX" \
     -DCMAKE_BUILD_TYPE=RelWithDebInfo
-cmake --build "$PROJECT_DIR/build"
 
-echo "=== Build Complete ==="
+echo "=== Target 1/2: Building preserved gamehub_test.xex ==="
+cmake --build "$PROJECT_DIR/build" --target gamehub_test
 ls -lh "$PROJECT_DIR/build/gamehub_test.xex"
 sha256sum "$PROJECT_DIR/build/gamehub_test.xex"
+
+echo "=== Target 2/2: Building new gamehub.xex ==="
+cmake --build "$PROJECT_DIR/build" --target gamehub
+ls -lh "$PROJECT_DIR/build/gamehub.xex"
+sha256sum "$PROJECT_DIR/build/gamehub.xex"
+
+echo "=== Both Targets Built Successfully ==="
