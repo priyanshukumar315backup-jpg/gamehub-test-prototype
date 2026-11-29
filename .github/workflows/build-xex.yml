@@ -12,9 +12,12 @@ on:
       - main
       - gamehub-v0.1-review
       - gamehub-v0.2-ui
+      - gamehub-v0.3-dev
     paths:
       - 'CMakeLists.txt'
       - 'src/**'
+      - 'shaders/**'
+      - 'tests/**'
       - 'scripts/build_linux.sh'
       - '.github/workflows/build-xex.yml'
 
@@ -46,13 +49,15 @@ jobs:
           path: /root/xsdk-gcc
           key: xsdk-toolchain-debian13-v1
 
-      - name: Build xsdk, gamehub_test.xex, and gamehub.xex
+      - name: Build xsdk, Stage A+B dependencies, gamehub_test.xex, and gamehub.xex
         env:
           XSDK_COMMIT: ${{ github.event.inputs.xsdk_commit }}
           PREFIX: /root/xsdk-gcc
           WORK: /tmp/xsdk-gcc-work
           XSDK_DIR: /tmp/xsdk
           GLSLANG_DIR: /tmp/glslang-xenon
+          MBEDTLS_DIR: /tmp/mbedtls-xenon
+          CURL_DIR: /tmp/curl-xenon
         run: |
           set -euo pipefail
           export PATH="/root/xsdk-gcc/bin:$PATH"
@@ -60,7 +65,7 @@ jobs:
           chmod +x scripts/build_linux.sh
           ./scripts/build_linux.sh 2>&1 | tee build_output.log
 
-      - name: Upload gamehub.xex, gamehub_test.xex, and build log
+      - name: Upload gamehub.xex, gamehub_test.xex, host test log, and build log
         if: success()
         uses: actions/upload-artifact@v4
         with:
@@ -69,13 +74,17 @@ jobs:
             build/gamehub.xex
             build/gamehub_test.xex
             build_output.log
+            host_tests.log
           retention-days: 30
 
-      - name: Upload build log on failure
+      - name: Upload diagnostic logs on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: gamehub-failed-log
-          path: build_output.log
+          path: |
+            build_output.log
+            host_tests.log
+            build/CMakeFiles/CMakeConfigureLog.yaml
           if-no-files-found: warn
           retention-days: 7

@@ -4,7 +4,10 @@
 #include <string.h>
 
 #include "library.h"
+#include "covers.h"
+#include "net_catalog.h"
 #include "storage.h"
+#include "xex_meta.h"
 #include "xsdk/gpu.h"
 #include "xsdk/kernel.h"
 #include "xsdk/text.h"
@@ -34,21 +37,16 @@ static const uint32_t COL_DIVIDER     = 0xFF264770u; // Crisp steel-blue divider
 
 static const char k_search_chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ";
 
-// Dynamic TV overscan safe-area layout computed from the runtime (width, height)
-// returned by xsdk_present_open(XSDK_DISPLAY_720P, ...).
-// Note: On progressive 720p and 1080p TVs, XSDK_DISPLAY_720P renders a 1280x720
-// buffer that Xbox 360 display hardware scales to the TV output (xsdk has no
-// native 1080p display mode). On 480i interlaced outputs, xsdk falls back to the
-// kernel's 640x480 viewport.
+// Dynamic resolution & TV overscan safe-area layout computed from runtime (width, height).
 typedef struct {
     int32_t x0;          // Safe-area left pixel origin
     int32_t y0;          // Safe-area top pixel origin
     int32_t cols;        // Usable text columns inside safe area
     int32_t rows;        // Usable text rows inside safe area
-    uint32_t scale;      // Base text scale (1x for 1280x720 and 640x480)
+    uint32_t scale;      // Base text scale (1 for 480p/720p, 2 for native 1080p)
     int32_t cell_w;      // Cell width in pixels (10 * scale)
     int32_t cell_h;      // Cell height in pixels (20 * scale)
-    const char *profile; // Active runtime profile ("4:3 safe-area", "1280x720 buffer", or "kernel")
+    const char *profile; // Resolution profile label ("4:3 480p", "16:9 720p", "16:9 1080p")
 } UiLayout;
 
 static UiLayout compute_layout(uint32_t screen_w, uint32_t screen_h)
@@ -59,10 +57,10 @@ static UiLayout compute_layout(uint32_t screen_w, uint32_t screen_h)
     lo.cell_h = (int32_t)(XSDK_TEXT_CELL_HEIGHT * lo.scale);
 
     // Generous TV overscan safe-area margins so edges and bottom bar NEVER get clipped:
-    // - 640x480 kernel viewport (480i SD fallback): 10% horizontal (~64px each side),
-    //   9% vertical (~43px top/bottom) -> ~51 cols x 19 rows centered inside safe zone.
-    // - 1280x720 render buffer (used on 720p, hardware-scaled 1080p TVs, and 4:3
-    //   letterboxed progressive displays): 8% horizontal & 8% vertical -> ~107 cols x 30 rows.
+    // - 4:3 SD (640x480): 10% horizontal (~64px each side), 9% vertical (~43px top/bottom)
+    //   -> usable ~51 cols x 19 rows cleanly centered inside safe zone.
+    // - 16:9 HD (1280x720 / 1920x1080, including 4:3 letterboxed TVs with overscan):
+    //   8% horizontal & 8% vertical -> ~107 cols x 30 rows on 720p, ~80 cols x 22 rows on 1080p.
     const bool is_sd = (screen_w <= 720u || screen_h <= 576u);
     const int32_t margin_x = is_sd ? (int32_t)((screen_w * 10u) / 100u) : (int32_t)((screen_w * 8u) / 100u);
     const int32_t margin_y = is_sd ? (int32_t)((screen_h * 9u) / 100u)  : (int32_t)((screen_h * 8u) / 100u);
@@ -253,7 +251,7 @@ static void draw_gamehub_logo(const UiLayout *lo, int32_t top_row)
 
     // Brand wordmark beside the emblem (safely clamped to remaining cols)
     draw_text_bold(lo, 16, top_row + 0, COL_SEL_TEXT, "GAMEHUB");
-    draw_text_bold(lo, 24, top_row + 0, COL_CYAN,     "v0.2");
+    draw_text_bold(lo, 24, top_row + 0, COL_CYAN,     "v0.3");
     draw_text(lo, 16, top_row + 1, COL_GREEN, "XBOX 360 RGH | READ-ONLY SAFE");
 }
 
@@ -277,6 +275,23 @@ void gh_ui_update(AppState *app, const InputTracker *input)
 {
     if (gh_input_pressed(input, INPUT_GAMEPAD_BACK)) {
         app->should_exit = true;
+        return;
+    }
+
+    if (app->log_viewer_open) {
+        if (gh_input_pressed(input, INPUT_GAMEPAD_B)) {
+            app->log_viewer_open = false;
+        } else if (gh_input_pressed(input, INPUT_GAMEPAD_Y)) {
+            (void)gh_log_view_load_readonly(&app->log_view, app->log_path);
+        } else if (gh_input_nav(input, INPUT_GAMEPAD_DPAD_UP)) {
+            if (app->log_view.scroll > 0) {
+                app->log_view.scroll--;
+            }
+        } else if (gh_input_nav(input, INPUT_GAMEPAD_DPAD_DOWN)) {
+            if (app->log_view.scroll + 1 < (int32_t)app->log_view.line_count) {
+                app->log_view.scroll++;
+            }
+        }
         return;
     }
 
@@ -426,12 +441,37 @@ void gh_ui_update(AppState *app, const InputTracker *input)
         break;
     }
 
+    case GH_SECTION_COVERS: {
+        if (app->game_count > 0) {
+            if (gh_input_nav(input, INPUT_GAMEPAD_DPAD_UP)) {
+                app->cover_cursor = (app->cover_cursor + (int32_t)app->game_count - 1) % (int32_t)app->game_count;
+            } else if (gh_input_nav(input, INPUT_GAMEPAD_DPAD_DOWN)) {
+                app->cover_cursor = (app->cover_cursor + 1) % (int32_t)app->game_count;
+            }
+        }
+        if (gh_input_pressed(input, INPUT_GAMEPAD_Y)) {
+            gh_covers_cache_clear();
+            snprintf(app->status_banner, sizeof(app->status_banner), "GPU cover cache refreshed (read-only).");
+        }
+        break;
+    }
+
     case GH_SECTION_CATALOG: {
         if (app->catalog_count > 0) {
             if (gh_input_nav(input, INPUT_GAMEPAD_DPAD_UP)) {
                 app->catalog_cursor = (app->catalog_cursor + (int32_t)app->catalog_count - 1) % (int32_t)app->catalog_count;
             } else if (gh_input_nav(input, INPUT_GAMEPAD_DPAD_DOWN)) {
                 app->catalog_cursor = (app->catalog_cursor + 1) % (int32_t)app->catalog_count;
+            }
+        }
+        if (gh_input_pressed(input, INPUT_GAMEPAD_Y) && !app->net_fetching) {
+            static const char k_catalog_feed_url[] = "";
+            if (k_catalog_feed_url[0] == '\0') {
+                snprintf(app->status_banner, sizeof(app->status_banner), "Catalog feed not configured");
+            } else if (gh_net_catalog_start_fetch(k_catalog_feed_url)) {
+                snprintf(app->status_banner, sizeof(app->status_banner), "Fetching HTTPS catalog...");
+            } else {
+                snprintf(app->status_banner, sizeof(app->status_banner), "Catalog HTTPS fetch rejected");
             }
         }
         break;
@@ -445,13 +485,21 @@ void gh_ui_update(AppState *app, const InputTracker *input)
         break;
     }
 
-    case GH_SECTION_NOTIFICATIONS: {
-        if (app->notification_count > 0) {
+    case GH_SECTION_NOTIFICATIONS:
+    case GH_SECTION_SAFETY: {
+        if (app->active_section == GH_SECTION_NOTIFICATIONS && app->notification_count > 0) {
             if (gh_input_nav(input, INPUT_GAMEPAD_DPAD_UP)) {
                 app->notify_cursor = (app->notify_cursor + (int32_t)app->notification_count - 1) %
                                      (int32_t)app->notification_count;
             } else if (gh_input_nav(input, INPUT_GAMEPAD_DPAD_DOWN)) {
                 app->notify_cursor = (app->notify_cursor + 1) % (int32_t)app->notification_count;
+            }
+        }
+        if (gh_input_pressed(input, INPUT_GAMEPAD_X)) {
+            if (gh_log_view_load_readonly(&app->log_view, app->log_path)) {
+                app->log_viewer_open = true;
+            } else {
+                snprintf(app->status_banner, sizeof(app->status_banner), "Unable to read gamehub.log");
             }
         }
         break;
@@ -524,6 +572,7 @@ static void render_home(const AppState *app, const UiLayout *lo)
         const GameHubSection sec = (GameHubSection)(idx + 1);
         const bool sel = (idx == app->home_cursor);
         const char *tag = (sec == GH_SECTION_LIBRARY || sec == GH_SECTION_SEARCH ||
+                           sec == GH_SECTION_COVERS || sec == GH_SECTION_CATALOG ||
                            sec == GH_SECTION_CATEGORIES || sec == GH_SECTION_STORAGE ||
                            sec == GH_SECTION_NOTIFICATIONS || sec == GH_SECTION_SAFETY ||
                            sec == GH_SECTION_ABOUT || sec == GH_SECTION_SETTINGS)
@@ -572,10 +621,14 @@ static void render_library(const AppState *app, const UiLayout *lo)
     if (sel_idx >= 0) {
         const GameEntry *g = &app->games[sel_idx];
         draw_divider(lo, detail_top);
+        char tid_s[16];
+        char ver_s[24];
+        gh_format_title_id(g->title_id, tid_s, sizeof(tid_s));
+        gh_xex_format_version(g->xex_version, ver_s, sizeof(ver_s));
         char d1[120];
-        snprintf(d1, sizeof(d1), "TID:%08X | %s | %s",
-                 (unsigned)g->title_id, gh_format_name(g->format),
-                 g->can_launch_xex ? "[A] Launch XEX" : "Aurora (GOD Phase 2)");
+        snprintf(d1, sizeof(d1), "TID:%s Ver:%s | %s",
+                 tid_s, ver_s,
+                 g->can_launch_xex ? "[A]Launch XEX" : "Aurora (GOD)");
         draw_text_bold(lo, 1, detail_top + 1, g->can_launch_xex ? COL_GREEN : COL_WARN, d1);
 
         char d2[136];
@@ -627,16 +680,65 @@ static void render_search(const AppState *app, const UiLayout *lo)
 
 static void render_covers(const AppState *app, const UiLayout *lo)
 {
-    draw_text_bold(lo, 1, 3, COL_ACCENT, "Game Covers Architecture (Planned: Phase 2)");
-    draw_text(lo, 1, 5, COL_TEXT,  "v0.2 keeps storage strictly READ-ONLY.");
-    draw_text(lo, 1, 6, COL_TEXT,  "PNG/DDS cover decoding & USB cache are");
-    draw_text(lo, 1, 7, COL_TEXT,  "scheduled for Phase 2.");
-    draw_text(lo, 1, 9, COL_MUTED, "Cache Path : usb0:/GameHub/covers/<TID>.png");
-    draw_text(lo, 1, 10, COL_MUTED,"Aurora DB  : Never modified by GameHub.");
+    uint32_t loaded = 0, hits = 0, misses = 0, evicts = 0;
+    gh_covers_get_stats(&loaded, &hits, &misses, &evicts);
 
-    char info[96];
-    snprintf(info, sizeof(info), "Discovered Titles Ready: %u", (unsigned)app->game_count);
-    draw_text_bold(lo, 1, 12, COL_GREEN, info);
+    char hdr[120];
+    snprintf(hdr, sizeof(hdr), "GPU LRU:%u/%d (H:%u M:%u E:%u) [Y]Refresh",
+             (unsigned)loaded, GH_COVER_CACHE_SLOTS,
+             (unsigned)hits, (unsigned)misses, (unsigned)evicts);
+    draw_text_bold(lo, 1, 2, COL_ACCENT, hdr);
+
+    if (app->game_count == 0) {
+        draw_text(lo, 1, 5, COL_WARN, "No discovered titles for cover preview.");
+        return;
+    }
+
+    const int32_t list_start = 4;
+    const int32_t list_rows = (lo->rows - 4) - list_start;
+    int32_t scroll = 0;
+    clamp_scroll(app->cover_cursor, &scroll, list_rows);
+
+    const int32_t split_col = (lo->cols * 58) / 100;
+    for (int32_t i = 0; i < list_rows && (scroll + i) < (int32_t)app->game_count; i++) {
+        const int32_t idx = scroll + i;
+        const bool sel = (idx == app->cover_cursor);
+        char item[64];
+        truncate_str(app->games[idx].title, item, (size_t)((split_col > 5) ? (split_col - 4) : 16));
+        if (sel) {
+            draw_bar(lo, 0, list_start + i, split_col - 1, COL_SEL_BG);
+            draw_text_bold(lo, 1, list_start + i, COL_SEL_TEXT, ">");
+            draw_text_bold(lo, 2, list_start + i, COL_SEL_TEXT, item);
+        } else {
+            draw_text(lo, 2, list_start + i, COL_TEXT, item);
+        }
+    }
+
+    // Right panel: draw actual GPU cover texture or clean placeholder
+    const GameEntry *g = &app->games[app->cover_cursor];
+    char tid_s[16];
+    gh_format_title_id(g->title_id, tid_s, sizeof(tid_s));
+
+    const int32_t box_col = split_col + 1;
+    const int32_t box_cols = lo->cols - box_col - 1;
+    const int32_t box_rows = (list_rows >= 8) ? 8 : list_rows;
+    const int32_t px_x = lo->x0 + (box_col * lo->cell_w);
+    const int32_t px_y = lo->y0 + (list_start * lo->cell_h);
+    const int32_t px_w = box_cols * lo->cell_w;
+    const int32_t px_h = box_rows * lo->cell_h;
+
+    if (!gh_covers_draw(g->title_id, g->path, px_x, px_y, px_w, px_h,
+                        app->screen_width, app->screen_height)) {
+        for (int32_t r = 0; r < box_rows; r++) {
+            draw_bar(lo, box_col, list_start + r, box_cols, COL_PANEL_BG);
+        }
+        draw_text_bold(lo, box_col + 1, list_start + 1, COL_CYAN, "NO LOCAL COVER");
+        char tbuf[32];
+        snprintf(tbuf, sizeof(tbuf), "TID: %s", tid_s);
+        draw_text(lo, box_col + 1, list_start + 3, COL_TEXT, tbuf);
+        draw_text(lo, box_col + 1, list_start + 5, COL_MUTED, "usb0:/GameHub/");
+        draw_text(lo, box_col + 1, list_start + 6, COL_MUTED, "covers/<TID>.bmp");
+    }
 }
 
 static void render_categories(const AppState *app, const UiLayout *lo)
@@ -662,7 +764,10 @@ static void render_categories(const AppState *app, const UiLayout *lo)
 
 static void render_catalog(const AppState *app, const UiLayout *lo)
 {
-    draw_text_bold(lo, 1, 2, COL_WARN, "Authorized Catalog (Offline - Network OFF)");
+    char net_hdr[120];
+    snprintf(net_hdr, sizeof(net_hdr), "Catalog [%s | IP:%s] [Y]Sync HTTPS",
+             app->net_link_active ? "ONLINE" : "OFFLINE", app->net_ip);
+    draw_text_bold(lo, 1, 2, app->net_link_active ? COL_GREEN : COL_WARN, net_hdr);
     draw_text(lo, 1, 3, COL_MUTED, "Homebrew, Public Domain & User Backups ONLY.");
 
     const int32_t list_start = 4;
@@ -672,16 +777,24 @@ static void render_catalog(const AppState *app, const UiLayout *lo)
         const CatalogEntry *c = &app->catalog[i];
         const bool sel = ((int32_t)i == app->catalog_cursor);
         char line[120];
-        snprintf(line, sizeof(line), "%-24s [%s]", c->title, c->category);
-        draw_menu_row(lo, list_start + (int32_t)i, sel, line, COL_TEXT);
+        snprintf(line, sizeof(line), "%-22s [%s] %s",
+                 c->title, c->category,
+                 c->authorized_source ? "[LOCAL REF]" : "[UNVERIFIED]");
+        draw_menu_row(lo, list_start + (int32_t)i, sel, line,
+                      c->authorized_source ? COL_TEXT : COL_WARN);
     }
 
     if (app->catalog_count > 0) {
         const CatalogEntry *c = &app->catalog[app->catalog_cursor];
         draw_divider(lo, detail_top);
         char d1[120];
-        snprintf(d1, sizeof(d1), "Source: %s | %s", c->source_name, c->license);
-        draw_text_bold(lo, 1, detail_top + 1, COL_GREEN, d1);
+        if (c->authorized_source) {
+            snprintf(d1, sizeof(d1), "Local Ref: %s | %s", c->source_name, c->license);
+            draw_text_bold(lo, 1, detail_top + 1, COL_GREEN, d1);
+        } else {
+            snprintf(d1, sizeof(d1), "UNVERIFIED: %s | %s (Download disabled)", c->source_name, c->license);
+            draw_text_bold(lo, 1, detail_top + 1, COL_WARN, d1);
+        }
         draw_text(lo, 1, detail_top + 2, COL_MUTED, c->notes);
     }
 }
@@ -752,7 +865,7 @@ static void render_settings(const AppState *app, const UiLayout *lo)
 
 static void render_notifications(const AppState *app, const UiLayout *lo)
 {
-    draw_text(lo, 1, 2, COL_MUTED, "Event & Warning History:");
+    draw_text(lo, 1, 2, COL_MUTED, "Events & Warnings ([X] Open gamehub.log):");
     if (app->notification_count == 0) {
         draw_text(lo, 1, 4, COL_TEXT, "No notifications recorded.");
         return;
@@ -797,7 +910,7 @@ static void render_safety(const AppState *app, const UiLayout *lo)
               app->launched_from_usb
                   ? " [PASS] Launch path : Dedicated USB detected"
                   : " [WARN] Verify gamehub.xex launched on Usb0:");
-    draw_text(lo, 1, 12, COL_MUTED, "Fail-closed: write errors stop safely.");
+    draw_text(lo, 1, 12, COL_CYAN,  "Press [X] to view live gamehub.log (read-only).");
 }
 
 static void render_about(const AppState *app, const UiLayout *lo)
@@ -807,7 +920,7 @@ static void render_about(const AppState *app, const UiLayout *lo)
     draw_text(lo, 16, 5, COL_MUTED, "SDK: xenosworks/xsdk (MIT)");
 
     draw_divider(lo, 6);
-    draw_text(lo, 1, 7,  COL_TEXT, "Version  : v0.2.0 (UI & Branding Upgrade)");
+    draw_text(lo, 1, 7,  COL_TEXT, "Version  : v0.3.0-dev (Stage A+B Integrated)");
     draw_text(lo, 1, 8,  COL_TEXT, "Baseline : Preserves gamehub_test + v0.1");
 
     char disp[96];
@@ -854,6 +967,16 @@ void gh_ui_render(const AppState *app)
 
     xsdk_gpu_set_target(app->screen_width, app->screen_height);
     render_header_footer(app, &lo);
+
+    if (app->log_viewer_open) {
+        draw_text_bold(&lo, 1, 2, COL_CYAN, "LIVE LOG VIEWER (gamehub.log - [Y]Reload [B]Close)");
+        const int32_t start_row = 4;
+        const int32_t max_rows = (lo.rows - 3) - start_row;
+        for (int32_t i = 0; i < max_rows && (app->log_view.scroll + i) < (int32_t)app->log_view.line_count; i++) {
+            draw_text(&lo, 1, start_row + i, COL_TEXT, app->log_view.lines[app->log_view.scroll + i]);
+        }
+        return;
+    }
 
     if (app->confirm_launch_open) {
         render_confirm_modal(app, &lo);

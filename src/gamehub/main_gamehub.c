@@ -1,7 +1,9 @@
 #include "app.h"
 #include "catalog.h"
+#include "covers.h"
 #include "input.h"
 #include "library.h"
+#include "net_catalog.h"
 #include "storage.h"
 #include "ui.h"
 
@@ -21,7 +23,7 @@ enum {
     GH_BEGIN_TIMEOUT_MS = 5000,
 };
 
-// Deep dark navy backdrop for strong text & selection contrast on 4:3 SD and 16:9 HD TVs.
+// Deep dark navy backdrop for strong text & selection contrast on SD and HD TVs.
 static const uint32_t GH_CLEAR_ARGB = 0xFF081222u;
 
 // Keep AppState static in BSS (off the 1 MB main thread stack per xsdk docs/PITFALLS.md).
@@ -109,9 +111,9 @@ int main(void)
     g_app.launched_from_usb = contains_ci_word(g_app.log_path, "usb") ||
                               contains_ci_word(g_app.log_path, "mass");
 
-    xsdk_log_write("gamehub: v0.2.0 startup (UI, Branding & 4:3/16:9 Safe-Area - read-only)");
+    xsdk_log_write("gamehub: v0.3.0-dev startup (Stage A+B: XEX2 Meta, GPU Covers, Log Viewer, HTTPS Catalog)");
     xsdk_log_write("gamehub: active log path: %s", g_app.log_path);
-    gh_notify_add(&g_app, GH_NOTIFY_INFO, "GameHub v0.2 started in Read-Only Safety Mode.");
+    gh_notify_add(&g_app, GH_NOTIFY_INFO, "GameHub v0.3-dev started in Read-Only Safety Mode.");
     if (!g_app.launched_from_usb) {
         gh_notify_add(&g_app, GH_NOTIFY_WARN, "Log path is generic (game:); verify Usb0: launch.");
     }
@@ -139,16 +141,36 @@ int main(void)
         return 1;
     }
 
+    if (!gh_covers_gpu_open()) {
+        gh_notify_add(&g_app, GH_NOTIFY_WARN, "GPU cover shader init failed; using placeholders.");
+    }
+
     g_app.screen_width = width;
     g_app.screen_height = height;
     xsdk_log_write("gamehub: display ready (%ux%u)", (unsigned)width, (unsigned)height);
 
-    // Initialize read-only subsystems (untouched from v0.1)
+    // Initialize read-only subsystems + Stage B non-blocking network state
     gh_catalog_init(&g_app);
     gh_storage_refresh(&g_app);
     gh_library_scan_readonly(&g_app);
 
+    gh_net_catalog_init();
+    NetCatalogState net_st;
+    gh_net_catalog_probe_link(&net_st);
+    g_app.net_link_active = net_st.link_active;
+    snprintf(g_app.net_ip, sizeof(g_app.net_ip), "%s", net_st.ip_str);
+    snprintf(g_app.net_status_line, sizeof(g_app.net_status_line), "%s", net_st.last_message);
+
     while (!g_app.should_exit) {
+        if (gh_net_catalog_poll(&g_app, &net_st)) {
+            g_app.net_link_active = net_st.link_active;
+            g_app.net_fetching = (net_st.status == GH_NET_FETCHING);
+            snprintf(g_app.net_ip, sizeof(g_app.net_ip), "%s", net_st.ip_str);
+            snprintf(g_app.net_status_line, sizeof(g_app.net_status_line), "%s", net_st.last_message);
+        } else {
+            g_app.net_fetching = (net_st.status == GH_NET_FETCHING);
+        }
+
         gh_input_poll(&g_input);
         gh_ui_update(&g_app, &g_input);
         if (g_app.should_exit) {
@@ -167,6 +189,8 @@ int main(void)
         xsdk_present_end();
     }
 
+    gh_net_catalog_shutdown();
+    gh_covers_gpu_close();
     xsdk_text_close();
     xsdk_present_close();
     status = xsdk_gpu_close();

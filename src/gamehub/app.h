@@ -5,6 +5,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "log_view.h"
+
 enum {
     GH_MAX_GAMES = 256,
     GH_MAX_DRIVES = 5,
@@ -63,6 +65,7 @@ typedef struct {
     char drive_label[12];
     uint32_t title_id;
     uint32_t content_type;
+    uint32_t xex_version;
     GameFormat format;
     bool can_launch_xex;
 } GameEntry;
@@ -107,6 +110,7 @@ typedef struct {
     int32_t library_cursor;
     int32_t library_scroll;
     int32_t category_cursor;
+    int32_t cover_cursor;
 
     // Search state
     char search_query[GH_MAX_SEARCH_LEN];
@@ -114,19 +118,25 @@ typedef struct {
     int32_t search_result_cursor;
     bool search_focus_results;
 
-    // Catalog state
+    // Catalog & Stage B network state
     CatalogEntry catalog[GH_MAX_CATALOG];
     uint32_t catalog_count;
     int32_t catalog_cursor;
+    bool net_link_active;
+    bool net_fetching;
+    char net_ip[24];
+    char net_status_line[GH_MAX_MSG_LEN];
 
     // Storage state (read-only statvfs)
     DriveInfo drives[GH_MAX_DRIVES];
     uint32_t drive_count;
 
-    // Notifications
+    // Notifications & in-app log viewer
     AppNotification notifications[GH_MAX_NOTIFICATIONS];
     uint32_t notification_count;
     int32_t notify_cursor;
+    LogViewerState log_view;
+    bool log_viewer_open;
 
     // Launch confirmation modal
     bool confirm_launch_open;

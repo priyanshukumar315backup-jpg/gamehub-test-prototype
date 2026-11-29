@@ -1,4 +1,5 @@
 #include "library.h"
+#include "xex_meta.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -159,18 +160,6 @@ static bool decode_utf16be_name(const uint8_t *src, size_t max_bytes, char *dst,
     return out_idx > 0;
 }
 
-static bool verify_xex2_magic_readonly(const char *path)
-{
-    FILE *fp = fopen(path, "rb");
-    if (fp == NULL) {
-        return false;
-    }
-    uint8_t magic[4] = { 0 };
-    const size_t n = fread(magic, 1, sizeof(magic), fp);
-    fclose(fp);
-    return (n == 4 && magic[0] == 'X' && magic[1] == 'E' && magic[2] == 'X' && magic[3] == '2');
-}
-
 static bool parse_stfs_header_readonly(const char *path,
                                        uint32_t *out_title_id,
                                        uint32_t *out_content_type,
@@ -211,6 +200,7 @@ static bool add_game_entry(AppState *app,
                            const char *drive_label,
                            uint32_t title_id,
                            uint32_t content_type,
+                           uint32_t xex_version,
                            GameFormat format,
                            bool can_launch_xex)
 {
@@ -231,6 +221,7 @@ static bool add_game_entry(AppState *app,
     copy_str_trunc(e->drive_label, sizeof(e->drive_label), drive_label);
     e->title_id = title_id;
     e->content_type = content_type;
+    e->xex_version = xex_version;
     e->format = format;
     e->can_launch_xex = can_launch_xex;
     app->count_by_format[format]++;
@@ -298,7 +289,7 @@ static void scan_content_root_readonly(AppState *app, const char *drive_prefix, 
                         snprintf(display_name, sizeof(display_name), "Title %.16s", tid_ent->d_name);
                     }
                     (void)add_game_entry(app, display_name, pkg_path, drive_label,
-                                         title_id, content_type, k_content_types[c].format, false);
+                                         title_id, content_type, 0u, k_content_types[c].format, false);
                 }
             }
             closedir(td);
@@ -338,7 +329,8 @@ static void scan_xex_dir_readonly(AppState *app,
 
         if (is_regular_file_path(full_path) && has_ci_suffix(ent->d_name, ".xex")) {
             const bool is_default = str_eq_ci(ent->d_name, "default.xex");
-            if ((is_default || allow_any_xex) && verify_xex2_magic_readonly(full_path)) {
+            XexMetadata xmeta;
+            if ((is_default || allow_any_xex) && gh_xex_parse_metadata_readonly(full_path, &xmeta)) {
                 char title_buf[GH_MAX_TITLE_LEN];
                 if (is_default && folder_name != NULL && folder_name[0] != '\0') {
                     copy_str_trunc(title_buf, sizeof(title_buf), folder_name);
@@ -350,7 +342,7 @@ static void scan_xex_dir_readonly(AppState *app,
                     }
                 }
                 (void)add_game_entry(app, title_buf, full_path, drive_label,
-                                     0u, 0u, default_fmt, true);
+                                     xmeta.title_id, 0u, xmeta.version, default_fmt, true);
                 if (is_default) {
                     found_default_xex = true;
                 }
