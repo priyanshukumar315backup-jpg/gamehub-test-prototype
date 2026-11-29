@@ -10,51 +10,95 @@
 #include "xsdk/text.h"
 
 // Keep 32-bit ARGB colors (> INT_MAX) as static const uint32_t per xsdk/docs/PITFALLS.md.
-static const uint32_t COL_HEADER     = 0xFF66D9EFu;
-static const uint32_t COL_TEXT       = 0xFFE6EDF3u;
-static const uint32_t COL_MUTED      = 0xFF8B9BB4u;
-static const uint32_t COL_ACCENT     = 0xFFFFD166u;
-static const uint32_t COL_SELECTED   = 0xFF4CE0B3u;
-static const uint32_t COL_OK         = 0xFF56D364u;
-static const uint32_t COL_WARN       = 0xFFE3B341u;
-static const uint32_t COL_ERR        = 0xFFF85149u;
-static const uint32_t COL_DIVIDER    = 0xFF3A4C66u;
+// GameHub v0.2 Palette: Dark Navy, Electric Blue, Cyan, and Green Accent.
+static const uint32_t COL_PANEL_BG    = 0xFF0C1E38u; // Deep navy panel/header/footer bar
+static const uint32_t COL_SEL_BG      = 0xFF0E3F8Au; // High-contrast deep electric blue selection fill
+static const uint32_t COL_SEL_BORDER  = 0xFF00E5FFu; // Bright cyan selection accent border
+static const uint32_t COL_SEL_TEXT    = 0xFFFFFFFFu; // Bright bold white selected text
+static const uint32_t COL_TEXT        = 0xFFC8D8ECu; // Clear high-contrast unselected text
+static const uint32_t COL_MUTED       = 0xFF8CA4C0u; // Readable secondary metadata
+static const uint32_t COL_ELEC_BLUE   = 0xFF1F75FFu; // Electric blue (Logo 'G' & accents)
+static const uint32_t COL_CYAN        = 0xFF00E5FFu; // Cyan (Logo 'H' & headers)
+static const uint32_t COL_GREEN       = 0xFF2EE58Du; // Green accent (Logo crest & PASS badges)
+static const uint32_t COL_ACCENT      = 0xFFFFD166u; // Amber highlight for status/filters
+static const uint32_t COL_WARN        = 0xFFFFC857u; // Warning amber
+static const uint32_t COL_ERR         = 0xFFFF5C5Cu; // Clear error red
+static const uint32_t COL_DIVIDER     = 0xFF264770u; // Crisp steel-blue divider
+
+// UTF-8 bytes for verified xsdk misc-fixed block elements (src/text_font.h: 0x2500..0x25FF).
+#define UTF8_FULL_BLOCK  "\xE2\x96\x88" // U+2588 '█'
+#define UTF8_LEFT_HALF   "\xE2\x96\x8C" // U+258C '▌'
+#define UTF8_RIGHT_HALF  "\xE2\x96\x90" // U+2590 '▐'
+#define UTF8_UPPER_HALF  "\xE2\x96\x80" // U+2580 '▀'
+#define UTF8_LOWER_HALF  "\xE2\x96\x84" // U+2584 '▄'
 
 static const char k_search_chars[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 ";
 
-static void draw_line(int32_t col, int32_t row, uint32_t argb, const char *text)
-{
-    xsdk_text_draw(col * XSDK_TEXT_CELL_WIDTH, row * XSDK_TEXT_CELL_HEIGHT, 1u, argb, text);
-}
+// Dynamic TV overscan safe-area layout computed from the runtime (width, height)
+// returned by xsdk_present_open(XSDK_DISPLAY_720P, ...).
+// Note: On progressive 720p and 1080p TVs, XSDK_DISPLAY_720P renders a 1280x720
+// buffer that Xbox 360 display hardware scales to the TV output (xsdk has no
+// native 1080p display mode). On 480i interlaced outputs, xsdk falls back to the
+// kernel's 640x480 viewport.
+typedef struct {
+    int32_t x0;          // Safe-area left pixel origin
+    int32_t y0;          // Safe-area top pixel origin
+    int32_t cols;        // Usable text columns inside safe area
+    int32_t rows;        // Usable text rows inside safe area
+    uint32_t scale;      // Base text scale (1x for 1280x720 and 640x480)
+    int32_t cell_w;      // Cell width in pixels (10 * scale)
+    int32_t cell_h;      // Cell height in pixels (20 * scale)
+    const char *profile; // Active runtime profile ("4:3 safe-area", "1280x720 buffer", or "kernel")
+} UiLayout;
 
-static void draw_divider(int32_t row, int32_t cols)
+static UiLayout compute_layout(uint32_t screen_w, uint32_t screen_h)
 {
-    char line[132];
-    int32_t len = cols - 2;
-    if (len < 10) {
-        len = 10;
-    }
-    if (len > 128) {
-        len = 128;
-    }
-    for (int32_t i = 0; i < len; i++) {
-        line[i] = '-';
-    }
-    line[len] = '\0';
-    draw_line(1, row, COL_DIVIDER, line);
-}
+    UiLayout lo;
+    lo.scale = 1u;
+    lo.cell_w = (int32_t)(XSDK_TEXT_CELL_WIDTH * lo.scale);
+    lo.cell_h = (int32_t)(XSDK_TEXT_CELL_HEIGHT * lo.scale);
 
-static void clamp_scroll(int32_t cursor, int32_t *scroll, int32_t visible_rows)
-{
-    if (cursor < *scroll) {
-        *scroll = cursor;
+    // Generous TV overscan safe-area margins so edges and bottom bar NEVER get clipped:
+    // - 640x480 kernel viewport (480i SD fallback): 10% horizontal (~64px each side),
+    //   9% vertical (~43px top/bottom) -> ~51 cols x 19 rows centered inside safe zone.
+    // - 1280x720 render buffer (used on 720p, hardware-scaled 1080p TVs, and 4:3
+    //   letterboxed progressive displays): 8% horizontal & 8% vertical -> ~107 cols x 30 rows.
+    const bool is_sd = (screen_w <= 720u || screen_h <= 576u);
+    const int32_t margin_x = is_sd ? (int32_t)((screen_w * 10u) / 100u) : (int32_t)((screen_w * 8u) / 100u);
+    const int32_t margin_y = is_sd ? (int32_t)((screen_h * 9u) / 100u)  : (int32_t)((screen_h * 8u) / 100u);
+
+    int32_t usable_w = (int32_t)screen_w - (margin_x * 2);
+    int32_t usable_h = (int32_t)screen_h - (margin_y * 2);
+    if (usable_w < lo.cell_w * 40) {
+        usable_w = lo.cell_w * 40;
     }
-    if (cursor >= *scroll + visible_rows) {
-        *scroll = cursor - visible_rows + 1;
+    if (usable_h < lo.cell_h * 18) {
+        usable_h = lo.cell_h * 18;
     }
-    if (*scroll < 0) {
-        *scroll = 0;
+
+    lo.cols = usable_w / lo.cell_w;
+    if (lo.cols > 108) {
+        lo.cols = 108; // Keep per-frame glyph count well below xsdk's 3,072 glyph ceiling
     }
+    lo.rows = usable_h / lo.cell_h;
+    if (lo.rows > 30) {
+        lo.rows = 30;
+    }
+
+    // Center the safe grid inside the screen
+    lo.x0 = ((int32_t)screen_w - (lo.cols * lo.cell_w)) / 2;
+    lo.y0 = ((int32_t)screen_h - (lo.rows * lo.cell_h)) / 2;
+
+    if (screen_w == 640u && screen_h == 480u) {
+        lo.profile = "4:3 safe-area";
+    } else if (screen_w == 1280u && screen_h == 720u) {
+        lo.profile = "1280x720 buffer";
+    } else if (is_sd) {
+        lo.profile = "4:3 safe-area";
+    } else {
+        lo.profile = "kernel";
+    }
+    return lo;
 }
 
 static void truncate_str(const char *src, char *dst, size_t max_chars)
@@ -76,15 +120,166 @@ static void truncate_str(const char *src, char *dst, size_t max_chars)
     }
 }
 
+static void draw_text_raw(const UiLayout *lo, int32_t col, int32_t row, uint32_t argb, const char *text)
+{
+    if (row < 0 || row >= lo->rows || col < 0 || col >= lo->cols) {
+        return;
+    }
+    xsdk_text_draw(lo->x0 + (col * lo->cell_w), lo->y0 + (row * lo->cell_h), lo->scale, argb, text);
+}
+
+// Clamps ASCII/label text strictly to remaining columns inside the safe-area grid.
+static void draw_text(const UiLayout *lo, int32_t col, int32_t row, uint32_t argb, const char *text)
+{
+    if (row < 0 || row >= lo->rows || col < 0 || col >= lo->cols) {
+        return;
+    }
+    const int32_t avail = lo->cols - col;
+    char fit[120];
+    const size_t lim = (avail + 1 < (int32_t)sizeof(fit)) ? (size_t)(avail + 1) : sizeof(fit);
+    truncate_str(text, fit, lim);
+    xsdk_text_draw(lo->x0 + (col * lo->cell_w), lo->y0 + (row * lo->cell_h), lo->scale, argb, fit);
+}
+
+// Simulated bold text: draws twice with a 1px horizontal offset, strictly clamped inside safe area.
+static void draw_text_bold(const UiLayout *lo, int32_t col, int32_t row, uint32_t argb, const char *text)
+{
+    if (row < 0 || row >= lo->rows || col < 0 || col >= lo->cols) {
+        return;
+    }
+    const int32_t avail = lo->cols - col;
+    char fit[120];
+    const size_t lim = (avail + 1 < (int32_t)sizeof(fit)) ? (size_t)(avail + 1) : sizeof(fit);
+    truncate_str(text, fit, lim);
+    const int32_t px = lo->x0 + (col * lo->cell_w);
+    const int32_t py = lo->y0 + (row * lo->cell_h);
+    xsdk_text_draw(px, py, lo->scale, argb, fit);
+    xsdk_text_draw(px + 1, py, lo->scale, argb, fit);
+}
+
+// Draws a solid filled horizontal bar using xsdk's native U+2588 FULL BLOCK glyph.
+static void draw_bar(const UiLayout *lo, int32_t col, int32_t row, int32_t width_cols, uint32_t bg_argb)
+{
+    if (row < 0 || row >= lo->rows || col < 0 || col >= lo->cols || width_cols <= 0) {
+        return;
+    }
+    if (col + width_cols > lo->cols) {
+        width_cols = lo->cols - col;
+    }
+    if (width_cols > 108) {
+        width_cols = 108;
+    }
+    char blocks[330];
+    size_t pos = 0;
+    for (int32_t i = 0; i < width_cols; i++) {
+        blocks[pos++] = (char)0xE2;
+        blocks[pos++] = (char)0x96;
+        blocks[pos++] = (char)0x88;
+    }
+    blocks[pos] = '\0';
+    draw_text_raw(lo, col, row, bg_argb, blocks);
+}
+
+static void draw_divider(const UiLayout *lo, int32_t row)
+{
+    if (row < 0 || row >= lo->rows) {
+        return;
+    }
+    int32_t w = lo->cols;
+    if (w > 108) {
+        w = 108;
+    }
+    char line[330];
+    size_t pos = 0;
+    for (int32_t i = 0; i < w; i++) {
+        line[pos++] = (char)0xE2;
+        line[pos++] = (char)0x94;
+        line[pos++] = (char)0x80;
+    }
+    line[pos] = '\0';
+    draw_text_raw(lo, 0, row, COL_DIVIDER, line);
+}
+
+// Draws a high-contrast menu row inside safe-area bounds:
+// Selected: solid deep-blue fill + bright cyan/green border caps + bold bright white text.
+// Unselected: clean high-contrast light silver-blue text on dark navy background.
+static void draw_menu_row(const UiLayout *lo, int32_t row, bool selected, const char *text, uint32_t normal_col)
+{
+    if (row < 0 || row >= lo->rows) {
+        return;
+    }
+    char fit[120];
+    const size_t max_text = (lo->cols > 4) ? (size_t)(lo->cols - 3) : 16u;
+    truncate_str(text, fit, max_text);
+
+    if (selected) {
+        draw_bar(lo, 0, row, lo->cols, COL_SEL_BG);
+        draw_text_raw(lo, 0, row, COL_SEL_BORDER, UTF8_LEFT_HALF);
+        draw_text_raw(lo, lo->cols - 1, row, COL_GREEN, UTF8_RIGHT_HALF);
+        draw_text_bold(lo, 1, row, COL_SEL_TEXT, ">");
+        draw_text_bold(lo, 2, row, COL_SEL_TEXT, fit);
+    } else {
+        draw_text(lo, 2, row, normal_col, fit);
+    }
+}
+
+// Draws the original GameHub pixel-inspired GH Monogram & Gaming Emblem (native block primitives).
+// 100% original design: Dark Navy shield + Electric Blue 'G' + Cyan 'H' + Green Accent gaming pips.
+static void draw_gamehub_logo(const UiLayout *lo, int32_t top_row)
+{
+    for (int32_t r = 0; r < 4; r++) {
+        draw_bar(lo, 0, top_row + r, 14, COL_PANEL_BG);
+    }
+    draw_text_raw(lo, 0, top_row + 0, COL_GREEN, UTF8_LEFT_HALF);
+    draw_text_raw(lo, 0, top_row + 1, COL_GREEN, UTF8_LEFT_HALF);
+    draw_text_raw(lo, 0, top_row + 2, COL_CYAN,  UTF8_LEFT_HALF);
+    draw_text_raw(lo, 0, top_row + 3, COL_CYAN,  UTF8_LEFT_HALF);
+
+    // Pixel 'G' in Electric Blue
+    draw_text_raw(lo, 2, top_row + 0, COL_ELEC_BLUE, UTF8_LOWER_HALF UTF8_FULL_BLOCK UTF8_FULL_BLOCK UTF8_LOWER_HALF);
+    draw_text_raw(lo, 2, top_row + 1, COL_ELEC_BLUE, UTF8_FULL_BLOCK "  ");
+    draw_text_raw(lo, 2, top_row + 2, COL_ELEC_BLUE, UTF8_FULL_BLOCK " " UTF8_UPPER_HALF UTF8_FULL_BLOCK);
+    draw_text_raw(lo, 2, top_row + 3, COL_ELEC_BLUE, UTF8_UPPER_HALF UTF8_FULL_BLOCK UTF8_FULL_BLOCK UTF8_UPPER_HALF);
+
+    // Pixel 'H' in Bright Cyan
+    draw_text_raw(lo, 8, top_row + 0, COL_CYAN, UTF8_FULL_BLOCK "  " UTF8_FULL_BLOCK);
+    draw_text_raw(lo, 8, top_row + 1, COL_CYAN, UTF8_FULL_BLOCK UTF8_LOWER_HALF UTF8_LOWER_HALF UTF8_FULL_BLOCK);
+    draw_text_raw(lo, 8, top_row + 2, COL_CYAN, UTF8_FULL_BLOCK UTF8_UPPER_HALF UTF8_UPPER_HALF UTF8_FULL_BLOCK);
+    draw_text_raw(lo, 8, top_row + 3, COL_CYAN, UTF8_FULL_BLOCK "  " UTF8_FULL_BLOCK);
+
+    // Green accent gaming status pip
+    draw_text_raw(lo, 13, top_row + 0, COL_GREEN, UTF8_UPPER_HALF);
+    draw_text_raw(lo, 13, top_row + 3, COL_ELEC_BLUE, UTF8_LOWER_HALF);
+
+    // Brand wordmark beside the emblem (safely clamped to remaining cols)
+    draw_text_bold(lo, 16, top_row + 0, COL_SEL_TEXT, "GAMEHUB");
+    draw_text_bold(lo, 24, top_row + 0, COL_CYAN,     "v0.2");
+    draw_text(lo, 16, top_row + 1, COL_GREEN, "XBOX 360 RGH | READ-ONLY SAFE");
+}
+
+static void clamp_scroll(int32_t cursor, int32_t *scroll, int32_t visible_rows)
+{
+    if (visible_rows < 1) {
+        visible_rows = 1;
+    }
+    if (cursor < *scroll) {
+        *scroll = cursor;
+    }
+    if (cursor >= *scroll + visible_rows) {
+        *scroll = cursor - visible_rows + 1;
+    }
+    if (*scroll < 0) {
+        *scroll = 0;
+    }
+}
+
 void gh_ui_update(AppState *app, const InputTracker *input)
 {
-    // Global safe exit on BACK (never auto-exit, avoids Guide-exit hang)
     if (gh_input_pressed(input, INPUT_GAMEPAD_BACK)) {
         app->should_exit = true;
         return;
     }
 
-    // Handle Launch Confirmation Modal first
     if (app->confirm_launch_open) {
         if (gh_input_pressed(input, INPUT_GAMEPAD_A)) {
             app->confirm_launch_open = false;
@@ -96,7 +291,6 @@ void gh_ui_update(AppState *app, const InputTracker *input)
         return;
     }
 
-    // LB / RB switch between all 13 sections
     if (gh_input_pressed(input, INPUT_GAMEPAD_LEFT_SHOULDER)) {
         const int32_t prev = ((int32_t)app->active_section + (int32_t)GH_SECTION_COUNT - 1) % (int32_t)GH_SECTION_COUNT;
         app->active_section = (GameHubSection)prev;
@@ -108,7 +302,6 @@ void gh_ui_update(AppState *app, const InputTracker *input)
         return;
     }
 
-    // B returns to Home from non-Home screens (except inside Search character backspace)
     if (app->active_section != GH_SECTION_HOME &&
         app->active_section != GH_SECTION_SEARCH &&
         gh_input_pressed(input, INPUT_GAMEPAD_B)) {
@@ -118,7 +311,7 @@ void gh_ui_update(AppState *app, const InputTracker *input)
 
     switch (app->active_section) {
     case GH_SECTION_HOME: {
-        const int32_t menu_items = GH_SECTION_COUNT - 1; // 12 sections below Home
+        const int32_t menu_items = GH_SECTION_COUNT - 1;
         if (gh_input_nav(input, INPUT_GAMEPAD_DPAD_UP)) {
             app->home_cursor = (app->home_cursor + menu_items - 1) % menu_items;
         } else if (gh_input_nav(input, INPUT_GAMEPAD_DPAD_DOWN)) {
@@ -269,47 +462,59 @@ void gh_ui_update(AppState *app, const InputTracker *input)
     }
 }
 
-static void render_header_footer(const AppState *app, int32_t cols, int32_t rows)
+static void render_header_footer(const AppState *app, const UiLayout *lo)
 {
-    char hdr[132];
-    snprintf(hdr, sizeof(hdr), "GAMEHUB v0.1 | [%d/%d] %s | READ-ONLY",
-             (int)app->active_section + 1, (int)GH_SECTION_COUNT,
-             gh_section_name(app->active_section));
-    char hdr_fit[132];
-    truncate_str(hdr, hdr_fit, (size_t)(cols - 2));
-    draw_line(1, 0, COL_HEADER, hdr_fit);
-    draw_divider(1, cols);
+    // Solid dark-navy header bar strictly inside safe area
+    draw_bar(lo, 0, 0, lo->cols, COL_PANEL_BG);
+    draw_text_raw(lo, 0, 0, COL_ELEC_BLUE, UTF8_LEFT_HALF);
 
-    draw_divider(rows - 3, cols);
+    char hdr[124];
+    snprintf(hdr, sizeof(hdr), "[GH] %s (%d/%d) | %ux%u",
+             gh_section_name(app->active_section),
+             (int)app->active_section + 1, (int)GH_SECTION_COUNT,
+             (unsigned)app->screen_width, (unsigned)app->screen_height);
+    draw_text_bold(lo, 1, 0, COL_CYAN, hdr);
+    draw_divider(lo, 1);
+
+    // Status line + high-contrast bottom button bar strictly inside safe area
+    const int32_t footer_row = lo->rows - 1;
+    const int32_t status_row = lo->rows - 2;
+    draw_divider(lo, lo->rows - 3);
+
     if (app->status_banner[0] != '\0') {
-        char st_fit[132];
-        truncate_str(app->status_banner, st_fit, (size_t)(cols - 2));
-        draw_line(1, rows - 2, COL_ACCENT, st_fit);
+        draw_text(lo, 1, status_row, COL_ACCENT, app->status_banner);
     }
-    const char *footer = (cols >= 80)
-        ? "LB/RB: Switch Section | D-Pad: Move | A: Open/Confirm | B: Home | BACK: Exit to Aurora"
-        : "LB/RB:Tab  A:Select  B:Home  BACK:Exit";
-    draw_line(1, rows - 1, COL_MUTED, footer);
+
+    draw_bar(lo, 0, footer_row, lo->cols, COL_PANEL_BG);
+    draw_text_raw(lo, 0, footer_row, COL_GREEN, UTF8_LEFT_HALF);
+    const char *footer = (lo->cols >= 74)
+        ? "[LB/RB] Section  [D-Pad] Move  [A] Select  [B] Home  [Y] Rescan  [BACK] Exit"
+        : "[LB/RB]Tab [A]Open [B]Home [Y]Scan [BACK]Exit";
+    draw_text_bold(lo, 1, footer_row, COL_SEL_TEXT, footer);
 }
 
-static void render_home(const AppState *app, int32_t cols, int32_t rows)
+static void render_home(const AppState *app, const UiLayout *lo)
 {
-    char summary[132];
-    snprintf(summary, sizeof(summary), "Library: %u titles (GOD:%u XBLA:%u XEX:%u HB:%u) | %ux%u",
+    draw_gamehub_logo(lo, 2);
+
+    char summary[120];
+    snprintf(summary, sizeof(summary), "Titles:%u (GOD:%u XBLA:%u XEX:%u HB:%u)",
              (unsigned)app->game_count,
              (unsigned)app->count_by_format[GH_FORMAT_GOD],
              (unsigned)app->count_by_format[GH_FORMAT_XBLA],
              (unsigned)app->count_by_format[GH_FORMAT_XEX],
-             (unsigned)app->count_by_format[GH_FORMAT_HOMEBREW],
-             (unsigned)app->screen_width, (unsigned)app->screen_height);
-    char sum_fit[132];
-    truncate_str(summary, sum_fit, (size_t)(cols - 2));
-    draw_line(1, 2, COL_OK, sum_fit);
+             (unsigned)app->count_by_format[GH_FORMAT_HOMEBREW]);
+    draw_text(lo, 16, 4, COL_TEXT, summary);
 
-    draw_line(1, 3, COL_MUTED, "Press Y to rescan HDD/USB read-only. Select a section:");
+    char disp_line[96];
+    snprintf(disp_line, sizeof(disp_line), "Mode:%s (%dx%d safe)",
+             lo->profile, (int)lo->cols, (int)lo->rows);
+    draw_text(lo, 16, 5, COL_MUTED, disp_line);
 
-    const int32_t start_row = 5;
-    const int32_t max_rows = rows - 8;
+    draw_divider(lo, 6);
+
+    const int32_t start_row = 7;
+    const int32_t max_rows = (lo->rows - 3) - start_row;
     const int32_t total = GH_SECTION_COUNT - 1;
     int32_t scroll = 0;
     clamp_scroll(app->home_cursor, &scroll, max_rows);
@@ -324,32 +529,29 @@ static void render_home(const AppState *app, int32_t cols, int32_t rows)
                            sec == GH_SECTION_ABOUT || sec == GH_SECTION_SETTINGS)
                               ? "[ACTIVE]"
                               : "[PHASE 2]";
-        char row_buf[132];
-        snprintf(row_buf, sizeof(row_buf), "%s %2d. %-22s %s",
-                 sel ? ">" : " ", idx + 1, gh_section_name(sec), tag);
-        char row_fit[132];
-        truncate_str(row_buf, row_fit, (size_t)(cols - 2));
-        draw_line(1, start_row + i, sel ? COL_SELECTED : COL_TEXT, row_fit);
+        char row_buf[120];
+        snprintf(row_buf, sizeof(row_buf), "%2d. %-21s %s", idx + 1, gh_section_name(sec), tag);
+        draw_menu_row(lo, start_row + i, sel, row_buf, COL_TEXT);
     }
 }
 
-static void render_library(const AppState *app, int32_t cols, int32_t rows)
+static void render_library(const AppState *app, const UiLayout *lo)
 {
     const uint32_t count = gh_library_filtered_count(app, app->category_filter, NULL);
-    char bar[132];
-    snprintf(bar, sizeof(bar), "Filter: %s (%u) | X:Category Y:Rescan A:Launch XEX",
+    char bar[120];
+    snprintf(bar, sizeof(bar), "Filter:%s (%u) [X]Cat [Y]Scan [A]Launch",
              gh_category_filter_name(app->category_filter), (unsigned)count);
-    char bar_fit[132];
-    truncate_str(bar, bar_fit, (size_t)(cols - 2));
-    draw_line(1, 2, COL_ACCENT, bar_fit);
+    draw_text_bold(lo, 1, 2, COL_ACCENT, bar);
 
     if (count == 0) {
-        draw_line(1, 5, COL_WARN, "No matching titles found on HDD/USB.");
-        draw_line(1, 7, COL_MUTED, "Scanned: Content/0000000000000000, Games, Homebrew, Apps.");
+        draw_text_bold(lo, 1, 5, COL_WARN, "No matching titles found on HDD/USB.");
+        draw_text(lo, 1, 7, COL_MUTED, "Scanned: Content/0000000000000000, Games, Homebrew.");
         return;
     }
 
-    const int32_t list_rows = rows - 10;
+    const int32_t list_start = 3;
+    const int32_t detail_top = lo->rows - 6;
+    const int32_t list_rows = detail_top - list_start;
     int32_t scroll = app->library_scroll;
     clamp_scroll(app->library_cursor, &scroll, list_rows);
 
@@ -361,57 +563,51 @@ static void render_library(const AppState *app, int32_t cols, int32_t rows)
         }
         const GameEntry *g = &app->games[gidx];
         const bool sel = (visible_idx == app->library_cursor);
-        char line[132];
-        snprintf(line, sizeof(line), "%s [%-4s %-4s] %s",
-                 sel ? ">" : " ", g->drive_label, gh_format_name(g->format), g->title);
-        char fit[132];
-        truncate_str(line, fit, (size_t)(cols - 2));
-        draw_line(1, 4 + i, sel ? COL_SELECTED : COL_TEXT, fit);
+        char line[120];
+        snprintf(line, sizeof(line), "[%-4s %-4s] %s", g->drive_label, gh_format_name(g->format), g->title);
+        draw_menu_row(lo, list_start + i, sel, line, COL_TEXT);
     }
 
-    // Selected game detail box at bottom
     const int32_t sel_idx = gh_library_filtered_index(app, app->category_filter, NULL, app->library_cursor);
     if (sel_idx >= 0) {
         const GameEntry *g = &app->games[sel_idx];
-        draw_divider(rows - 6, cols);
-        char d1[132];
-        snprintf(d1, sizeof(d1), "TID:%08X | Type:%s | Launch:%s",
+        draw_divider(lo, detail_top);
+        char d1[120];
+        snprintf(d1, sizeof(d1), "TID:%08X | %s | %s",
                  (unsigned)g->title_id, gh_format_name(g->format),
-                 g->can_launch_xex ? "A to Launch XEX" : "Aurora (GOD Phase 2)");
-        char d1_fit[132];
-        truncate_str(d1, d1_fit, (size_t)(cols - 2));
-        draw_line(1, rows - 5, g->can_launch_xex ? COL_OK : COL_WARN, d1_fit);
+                 g->can_launch_xex ? "[A] Launch XEX" : "Aurora (GOD Phase 2)");
+        draw_text_bold(lo, 1, detail_top + 1, g->can_launch_xex ? COL_GREEN : COL_WARN, d1);
 
-        char d2[132];
+        char d2[136];
         snprintf(d2, sizeof(d2), "Path: %.120s", g->path);
-        char d2_fit[132];
-        truncate_str(d2, d2_fit, (size_t)(cols - 2));
-        draw_line(1, rows - 4, COL_MUTED, d2_fit);
+        draw_text(lo, 1, detail_top + 2, COL_MUTED, d2);
     }
 }
 
-static void render_search(const AppState *app, int32_t cols, int32_t rows)
+static void render_search(const AppState *app, const UiLayout *lo)
 {
-    char qline[132];
-    snprintf(qline, sizeof(qline), "Query: [%s_] | Mode: %s (Y:Switch X:Clear)",
+    char qline[120];
+    snprintf(qline, sizeof(qline), "Query:[%s_] %s ([Y]Mode [X]Clear)",
              app->search_query, app->search_focus_results ? "RESULTS" : "INPUT");
-    char qfit[132];
-    truncate_str(qline, qfit, (size_t)(cols - 2));
-    draw_line(1, 2, COL_ACCENT, qfit);
+    draw_text_bold(lo, 1, 2, COL_ACCENT, qline);
 
-    // Character picker bar
-    char picker[132];
+    char picker[120];
     const char cur = k_search_chars[app->search_char_cursor];
-    snprintf(picker, sizeof(picker), "Char: < %c >  (L/R:Pick  A:Add  B:Backspace)",
+    snprintf(picker, sizeof(picker), "Char:< %c > ([L/R]Pick [A]Add [B]Del)",
              (cur == ' ') ? '_' : cur);
-    draw_line(1, 3, app->search_focus_results ? COL_MUTED : COL_SELECTED, picker);
+    if (!app->search_focus_results) {
+        draw_menu_row(lo, 3, true, picker, COL_TEXT);
+    } else {
+        draw_text(lo, 1, 3, COL_MUTED, picker);
+    }
 
     const uint32_t matches = gh_library_filtered_count(app, GH_CAT_ALL, app->search_query);
     char cnt[64];
     snprintf(cnt, sizeof(cnt), "Matches: %u", (unsigned)matches);
-    draw_line(1, 5, COL_OK, cnt);
+    draw_text_bold(lo, 1, 4, COL_GREEN, cnt);
 
-    const int32_t list_rows = rows - 9;
+    const int32_t list_start = 5;
+    const int32_t list_rows = (lo->rows - 3) - list_start;
     int32_t scroll = 0;
     clamp_scroll(app->search_result_cursor, &scroll, list_rows);
 
@@ -423,32 +619,29 @@ static void render_search(const AppState *app, int32_t cols, int32_t rows)
         }
         const GameEntry *g = &app->games[gidx];
         const bool sel = (app->search_focus_results && vpos == app->search_result_cursor);
-        char line[132];
-        snprintf(line, sizeof(line), "%s [%-4s] %s", sel ? ">" : " ", gh_format_name(g->format), g->title);
-        char fit[132];
-        truncate_str(line, fit, (size_t)(cols - 2));
-        draw_line(1, 6 + i, sel ? COL_SELECTED : COL_TEXT, fit);
+        char line[120];
+        snprintf(line, sizeof(line), "[%-4s] %s", gh_format_name(g->format), g->title);
+        draw_menu_row(lo, list_start + i, sel, line, COL_TEXT);
     }
 }
 
-static void render_covers(const AppState *app, int32_t cols)
+static void render_covers(const AppState *app, const UiLayout *lo)
 {
-    (void)cols;
-    draw_line(1, 3, COL_ACCENT, "Game Covers Architecture (Planned: Phase 2)");
-    draw_line(1, 5, COL_TEXT,   "Phase 1 keeps storage strictly READ-ONLY.");
-    draw_line(1, 6, COL_TEXT,   "Cover art decoding (PNG/DDS) & USB cache are not");
-    draw_line(1, 7, COL_TEXT,   "yet enabled in this release.");
-    draw_line(1, 9, COL_MUTED,  "Planned Cache Path : usb0:/GameHub/covers/<TID>.png");
-    draw_line(1, 10, COL_MUTED, "Aurora Database    : Never modified by GameHub.");
+    draw_text_bold(lo, 1, 3, COL_ACCENT, "Game Covers Architecture (Planned: Phase 2)");
+    draw_text(lo, 1, 5, COL_TEXT,  "v0.2 keeps storage strictly READ-ONLY.");
+    draw_text(lo, 1, 6, COL_TEXT,  "PNG/DDS cover decoding & USB cache are");
+    draw_text(lo, 1, 7, COL_TEXT,  "scheduled for Phase 2.");
+    draw_text(lo, 1, 9, COL_MUTED, "Cache Path : usb0:/GameHub/covers/<TID>.png");
+    draw_text(lo, 1, 10, COL_MUTED,"Aurora DB  : Never modified by GameHub.");
 
     char info[96];
-    snprintf(info, sizeof(info), "Discovered Titles Ready for Metadata: %u", (unsigned)app->game_count);
-    draw_line(1, 12, COL_OK, info);
+    snprintf(info, sizeof(info), "Discovered Titles Ready: %u", (unsigned)app->game_count);
+    draw_text_bold(lo, 1, 12, COL_GREEN, info);
 }
 
-static void render_categories(const AppState *app, int32_t cols)
+static void render_categories(const AppState *app, const UiLayout *lo)
 {
-    draw_line(1, 2, COL_MUTED, "Press A to open My Games Library with selected category:");
+    draw_text(lo, 1, 2, COL_MUTED, "Press [A] to open Library with category:");
     const uint32_t counts[GH_CAT_COUNT] = {
         app->game_count,
         app->count_by_format[GH_FORMAT_GOD],
@@ -457,123 +650,116 @@ static void render_categories(const AppState *app, int32_t cols)
         app->count_by_format[GH_FORMAT_HOMEBREW],
     };
 
+    const int32_t step = (lo->rows >= 20) ? 2 : 1;
     for (int32_t i = 0; i < GH_CAT_COUNT; i++) {
         const bool sel = (i == app->category_cursor);
-        char line[132];
-        snprintf(line, sizeof(line), "%s %-16s : %u titles",
-                 sel ? ">" : " ", gh_category_filter_name((GameCategoryFilter)i), (unsigned)counts[i]);
-        char fit[132];
-        truncate_str(line, fit, (size_t)(cols - 2));
-        draw_line(1, 4 + i * 2, sel ? COL_SELECTED : COL_TEXT, fit);
+        char line[120];
+        snprintf(line, sizeof(line), "%-16s : %u titles",
+                 gh_category_filter_name((GameCategoryFilter)i), (unsigned)counts[i]);
+        draw_menu_row(lo, 4 + (i * step), sel, line, COL_TEXT);
     }
 }
 
-static void render_catalog(const AppState *app, int32_t cols, int32_t rows)
+static void render_catalog(const AppState *app, const UiLayout *lo)
 {
-    draw_line(1, 2, COL_WARN, "Authorized Catalog (Offline Registry - Network OFF in Phase 1)");
-    draw_line(1, 3, COL_MUTED, "Homebrew, Public Domain & User-Authorized Backups ONLY.");
+    draw_text_bold(lo, 1, 2, COL_WARN, "Authorized Catalog (Offline - Network OFF)");
+    draw_text(lo, 1, 3, COL_MUTED, "Homebrew, Public Domain & User Backups ONLY.");
 
-    const int32_t list_rows = rows - 10;
+    const int32_t list_start = 4;
+    const int32_t detail_top = lo->rows - 6;
+    const int32_t list_rows = detail_top - list_start;
     for (uint32_t i = 0; i < app->catalog_count && (int32_t)i < list_rows; i++) {
         const CatalogEntry *c = &app->catalog[i];
         const bool sel = ((int32_t)i == app->catalog_cursor);
-        char line[132];
-        snprintf(line, sizeof(line), "%s %-28s [%s]", sel ? ">" : " ", c->title, c->category);
-        char fit[132];
-        truncate_str(line, fit, (size_t)(cols - 2));
-        draw_line(1, 5 + (int32_t)i, sel ? COL_SELECTED : COL_TEXT, fit);
+        char line[120];
+        snprintf(line, sizeof(line), "%-24s [%s]", c->title, c->category);
+        draw_menu_row(lo, list_start + (int32_t)i, sel, line, COL_TEXT);
     }
 
     if (app->catalog_count > 0) {
         const CatalogEntry *c = &app->catalog[app->catalog_cursor];
-        draw_divider(rows - 6, cols);
-        char d1[132];
-        snprintf(d1, sizeof(d1), "Source: %s | License: %s", c->source_name, c->license);
-        char d1_fit[132];
-        truncate_str(d1, d1_fit, (size_t)(cols - 2));
-        draw_line(1, rows - 5, COL_OK, d1_fit);
-
-        char d2_fit[132];
-        truncate_str(c->notes, d2_fit, (size_t)(cols - 2));
-        draw_line(1, rows - 4, COL_MUTED, d2_fit);
+        draw_divider(lo, detail_top);
+        char d1[120];
+        snprintf(d1, sizeof(d1), "Source: %s | %s", c->source_name, c->license);
+        draw_text_bold(lo, 1, detail_top + 1, COL_GREEN, d1);
+        draw_text(lo, 1, detail_top + 2, COL_MUTED, c->notes);
     }
 }
 
-static void render_downloads(int32_t cols)
+static void render_downloads(const UiLayout *lo)
 {
-    (void)cols;
-    draw_line(1, 3, COL_WARN,  "Downloads Engine: INTENTIONALLY DISABLED (Phase 1)");
-    draw_line(1, 5, COL_TEXT,  "No network sockets or USB staging writes exist yet.");
-    draw_line(1, 7, COL_ACCENT,"Planned Phase 2 Pipeline (USB-First Safe Flow):");
-    draw_line(1, 8, COL_TEXT,  "  1. Stage download to usb0:/GameHub/staging/");
-    draw_line(1, 9, COL_TEXT,  "  2. Enforce FAT32 <4 GiB single-file guard");
-    draw_line(1, 10, COL_TEXT, "  3. Verify SHA-256 + check target free space");
-    draw_line(1, 11, COL_TEXT, "  4. Require explicit User Approval before install");
-    draw_line(1, 12, COL_TEXT, "  5. Refresh Aurora library safely");
+    draw_text_bold(lo, 1, 3, COL_WARN,  "Downloads Engine: DISABLED (Read-Only Build)");
+    draw_text(lo, 1, 5, COL_TEXT,  "No network sockets or USB staging writes.");
+    draw_text_bold(lo, 1, 7, COL_ACCENT,"Planned USB-First Safe Pipeline:");
+    draw_text(lo, 1, 8, COL_TEXT,  " 1. Stage to usb0:/GameHub/staging/");
+    draw_text(lo, 1, 9, COL_TEXT,  " 2. Enforce FAT32 <4 GiB single-file limit");
+    draw_text(lo, 1, 10, COL_TEXT, " 3. Verify SHA-256 + check free space");
+    draw_text(lo, 1, 11, COL_TEXT, " 4. Require User Approval before install");
+    draw_text(lo, 1, 12, COL_TEXT, " 5. Refresh Aurora library safely");
 }
 
-static void render_queue(int32_t cols)
+static void render_queue(const UiLayout *lo)
 {
-    (void)cols;
-    draw_line(1, 3, COL_WARN,  "Download Queue: EMPTY / IDLE (Phase 1 Read-Only)");
-    draw_line(1, 5, COL_TEXT,  "Planned Queue & Recovery Specification:");
-    draw_line(1, 6, COL_TEXT,  "  - Retry backoff : 10s, 20s, 40s, 80s, max 5m");
-    draw_line(1, 7, COL_TEXT,  "  - Resume        : Only if server supports Range");
-    draw_line(1, 8, COL_TEXT,  "  - Fail Closed   : Stop worker on USB/net error");
-    draw_line(1, 9, COL_TEXT,  "  - Checkpoints   : Stored exclusively on usb0:");
-    draw_line(1, 10, COL_TEXT, "  - Background    : Separate plugin in later phase");
+    draw_text_bold(lo, 1, 3, COL_WARN, "Download Queue: EMPTY / IDLE");
+    draw_text(lo, 1, 5, COL_TEXT,  "Planned Queue & Recovery Spec:");
+    draw_text(lo, 1, 6, COL_TEXT,  " - Retry backoff : 10,20,40,80s -> max 5m");
+    draw_text(lo, 1, 7, COL_TEXT,  " - Resume        : Only if Range supported");
+    draw_text(lo, 1, 8, COL_TEXT,  " - Fail Closed   : Stop on USB/net error");
+    draw_text(lo, 1, 9, COL_TEXT,  " - Checkpoints   : Stored only on usb0:");
+    draw_text(lo, 1, 10, COL_TEXT, " - Background    : Separate plugin later");
 }
 
-static void render_storage(const AppState *app, int32_t cols)
+static void render_storage(const AppState *app, const UiLayout *lo)
 {
-    draw_line(1, 2, COL_MUTED, "Live read-only statvfs() readout (Y: Refresh):");
+    draw_text(lo, 1, 2, COL_MUTED, "Live read-only statvfs() readout ([Y] Refresh):");
+    const int32_t step = (lo->rows >= 22) ? 2 : 1;
     int32_t row = 4;
-    for (uint32_t i = 0; i < app->drive_count; i++) {
+    for (uint32_t i = 0; i < app->drive_count && row < lo->rows - 4; i++) {
         const DriveInfo *d = &app->drives[i];
-        char line[132];
+        char line[120];
         if (d->mounted) {
             char free_s[24];
             char tot_s[24];
             gh_storage_format_size(d->free_bytes, free_s, sizeof(free_s));
             gh_storage_format_size(d->total_bytes, tot_s, sizeof(tot_s));
-            snprintf(line, sizeof(line), "%-21s : %s free / %s (%uK blk)",
+            snprintf(line, sizeof(line), "%-18s: %s free / %s (%uK)",
                      d->label, free_s, tot_s, (unsigned)(d->block_size / 1024u));
         } else {
-            snprintf(line, sizeof(line), "%-21s : Not mounted", d->label);
+            snprintf(line, sizeof(line), "%-18s: Not mounted", d->label);
         }
-        char fit[132];
-        truncate_str(line, fit, (size_t)(cols - 2));
-        draw_line(1, row, d->mounted ? COL_OK : COL_MUTED, fit);
-        row += 2;
+        draw_text(lo, 1, row, d->mounted ? COL_GREEN : COL_MUTED, line);
+        row += step;
     }
-    draw_line(1, row + 1, COL_WARN, "Note: Dedicated 64GB USB uses FAT32 (<4 GiB max single file).");
+    if (row < lo->rows - 3) {
+        draw_text(lo, 1, row + 1, COL_WARN, "FAT32 USB note: max single file < 4 GiB.");
+    }
 }
 
-static void render_settings(const AppState *app, int32_t cols)
+static void render_settings(const AppState *app, const UiLayout *lo)
 {
-    (void)cols;
-    draw_line(1, 3, COL_ACCENT, "Runtime Configuration (Read-Only in Phase 1)");
-    draw_line(1, 5, COL_OK,     "  HDD Write Lock          : ENABLED (Hardcoded)");
-    draw_line(1, 6, COL_OK,     "  DashLaunch / launch.ini : UNTOUCHED");
-    draw_line(1, 7, COL_OK,     "  Auto-Load Plugin        : DISABLED");
-    draw_line(1, 8, COL_OK,     "  Confirm Before Launch   : ENABLED");
-    draw_line(1, 9, COL_OK,     "  FTP / File Manager UI   : DISABLED (Use Aurora)");
-    draw_line(1, 10, COL_TEXT,  "  Scan Roots              : Content, Games, Homebrew, Apps");
+    draw_text_bold(lo, 1, 3, COL_ACCENT, "Runtime Configuration (Read-Only)");
+    draw_text(lo, 1, 5, COL_GREEN, " HDD Write Lock          : ENABLED");
+    draw_text(lo, 1, 6, COL_GREEN, " DashLaunch / launch.ini : UNTOUCHED");
+    draw_text(lo, 1, 7, COL_GREEN, " Auto-Load Plugin        : DISABLED");
+    draw_text(lo, 1, 8, COL_GREEN, " Confirm Before Launch   : ENABLED");
+    draw_text(lo, 1, 9, COL_GREEN, " FTP / File Manager UI   : DISABLED");
+    draw_text(lo, 1, 10, COL_TEXT, " Scan Roots              : Content,Games,HB");
 
     char log_fit[132];
-    snprintf(log_fit, sizeof(log_fit), "  Log File                : %.96s", app->log_path);
-    draw_line(1, 12, COL_MUTED, log_fit);
+    snprintf(log_fit, sizeof(log_fit), " Log File : %.96s", app->log_path);
+    draw_text(lo, 1, 12, COL_MUTED, log_fit);
 }
 
-static void render_notifications(const AppState *app, int32_t cols, int32_t rows)
+static void render_notifications(const AppState *app, const UiLayout *lo)
 {
-    draw_line(1, 2, COL_MUTED, "Event & Warning History (no repetitive progress spam):");
+    draw_text(lo, 1, 2, COL_MUTED, "Event & Warning History:");
     if (app->notification_count == 0) {
-        draw_line(1, 4, COL_TEXT, "No notifications recorded.");
+        draw_text(lo, 1, 4, COL_TEXT, "No notifications recorded.");
         return;
     }
 
-    const int32_t max_rows = rows - 8;
+    const int32_t start_row = 4;
+    const int32_t max_rows = (lo->rows - 3) - start_row;
     int32_t scroll = 0;
     clamp_scroll(app->notify_cursor, &scroll, max_rows);
 
@@ -584,7 +770,7 @@ static void render_notifications(const AppState *app, int32_t cols, int32_t rows
         uint32_t col = COL_TEXT;
         const char *tag = "INFO";
         if (n->level == GH_NOTIFY_SUCCESS) {
-            col = COL_OK;
+            col = COL_GREEN;
             tag = "OK  ";
         } else if (n->level == GH_NOTIFY_WARN) {
             col = COL_WARN;
@@ -593,101 +779,101 @@ static void render_notifications(const AppState *app, int32_t cols, int32_t rows
             col = COL_ERR;
             tag = "ERR ";
         }
-        char line[132];
-        snprintf(line, sizeof(line), "%s [%s] %s", sel ? ">" : " ", tag, n->message);
-        char fit[132];
-        truncate_str(line, fit, (size_t)(cols - 2));
-        draw_line(1, 4 + i, sel ? COL_SELECTED : col, fit);
+        char line[120];
+        snprintf(line, sizeof(line), "[%s] %s", tag, n->message);
+        draw_menu_row(lo, start_row + i, sel, line, col);
     }
 }
 
-static void render_safety(const AppState *app, int32_t cols)
+static void render_safety(const AppState *app, const UiLayout *lo)
 {
-    (void)cols;
-    draw_line(1, 3, COL_OK,   "SAFETY CENTER - ACTIVE GUARDRAILS");
-    draw_line(1, 5, COL_OK,   "  [PASS] Existing HDD games & Aurora files: READ-ONLY");
-    draw_line(1, 6, COL_OK,   "  [PASS] DashLaunch launch.ini modifications: NONE");
-    draw_line(1, 7, COL_OK,   "  [PASS] Auto-loading background plugin: NONE");
-    draw_line(1, 8, COL_OK,   "  [PASS] Network / download sockets: NOT LINKED");
-    draw_line(1, 9, COL_OK,   "  [PASS] Destructive file operations: NOT IMPLEMENTED");
-    draw_line(1, 10, app->launched_from_usb ? COL_OK : COL_WARN,
+    draw_text_bold(lo, 1, 3, COL_GREEN, "SAFETY CENTER - ACTIVE GUARDRAILS");
+    draw_text(lo, 1, 5, COL_GREEN, " [PASS] Existing HDD & Aurora : READ-ONLY");
+    draw_text(lo, 1, 6, COL_GREEN, " [PASS] DashLaunch launch.ini : UNTOUCHED");
+    draw_text(lo, 1, 7, COL_GREEN, " [PASS] Auto-loading plugin   : NONE");
+    draw_text(lo, 1, 8, COL_GREEN, " [PASS] Network / downloads   : NOT LINKED");
+    draw_text(lo, 1, 9, COL_GREEN, " [PASS] Destructive file ops  : NONE");
+    draw_text(lo, 1, 10, app->launched_from_usb ? COL_GREEN : COL_WARN,
               app->launched_from_usb
-                  ? "  [PASS] Launch location check: Dedicated USB detected"
-                  : "  [WARN] Verify gamehub.xex is launched from Usb0:");
-    draw_line(1, 12, COL_MUTED, "Fail-closed policy: any future write error stops safely.");
+                  ? " [PASS] Launch path : Dedicated USB detected"
+                  : " [WARN] Verify gamehub.xex launched on Usb0:");
+    draw_text(lo, 1, 12, COL_MUTED, "Fail-closed: write errors stop safely.");
 }
 
-static void render_about(const AppState *app, int32_t cols)
+static void render_about(const AppState *app, const UiLayout *lo)
 {
-    (void)cols;
-    draw_line(1, 3, COL_HEADER, "GameHub for Xbox 360 (RGH / Kernel 17559 / Aurora)");
-    draw_line(1, 5, COL_TEXT,   "Version     : v0.1.0 (Phase 1 - Dashboard & Discovery)");
-    draw_line(1, 6, COL_TEXT,   "SDK         : xenosworks/xsdk (Open-Source MIT)");
-    draw_line(1, 7, COL_TEXT,   "Baseline    : Preserves working gamehub_test.xex");
+    draw_gamehub_logo(lo, 2);
+    draw_text(lo, 16, 4, COL_TEXT,  "Xbox 360 Fat RGH / Kernel 17559");
+    draw_text(lo, 16, 5, COL_MUTED, "SDK: xenosworks/xsdk (MIT)");
+
+    draw_divider(lo, 6);
+    draw_text(lo, 1, 7,  COL_TEXT, "Version  : v0.2.0 (UI & Branding Upgrade)");
+    draw_text(lo, 1, 8,  COL_TEXT, "Baseline : Preserves gamehub_test + v0.1");
 
     char disp[96];
-    snprintf(disp, sizeof(disp), "Display     : %ux%u (adaptive layout)",
-             (unsigned)app->screen_width, (unsigned)app->screen_height);
-    draw_line(1, 8, COL_TEXT, disp);
+    snprintf(disp, sizeof(disp), "Display  : %ux%u (%s, %dx%d, x%u)",
+             (unsigned)app->screen_width, (unsigned)app->screen_height,
+             lo->profile, (int)lo->cols, (int)lo->rows, (unsigned)lo->scale);
+    draw_text(lo, 1, 9, COL_CYAN, disp);
 
     char log_s[132];
-    snprintf(log_s, sizeof(log_s), "Log Path    : %.110s", app->log_path);
-    draw_line(1, 9, COL_MUTED, log_s);
+    snprintf(log_s, sizeof(log_s), "Log Path : %.110s", app->log_path);
+    draw_text(lo, 1, 10, COL_MUTED, log_s);
 }
 
-static void render_confirm_modal(const AppState *app, int32_t cols, int32_t rows)
+static void render_confirm_modal(const AppState *app, const UiLayout *lo)
 {
     if (app->confirm_game_index < 0 || (uint32_t)app->confirm_game_index >= app->game_count) {
         return;
     }
     const GameEntry *g = &app->games[app->confirm_game_index];
-    const int32_t mid = rows / 2;
+    const int32_t mid = lo->rows / 2;
 
-    draw_divider(mid - 3, cols);
-    draw_line(2, mid - 2, COL_ACCENT, "CONFIRM LAUNCH (XEX TITLE)");
-    char tline[132];
+    for (int32_t r = mid - 3; r <= mid + 3; r++) {
+        draw_bar(lo, 0, r, lo->cols, COL_PANEL_BG);
+    }
+    draw_divider(lo, mid - 3);
+    draw_text_bold(lo, 2, mid - 2, COL_CYAN, "CONFIRM LAUNCH (XEX TITLE)");
+
+    char tline[120];
     snprintf(tline, sizeof(tline), "Title: %s", g->title);
-    char tfit[132];
-    truncate_str(tline, tfit, (size_t)(cols - 4));
-    draw_line(2, mid - 1, COL_TEXT, tfit);
+    draw_text_bold(lo, 2, mid - 1, COL_SEL_TEXT, tline);
 
-    char pline[132];
+    char pline[136];
     snprintf(pline, sizeof(pline), "Path : %.120s", g->path);
-    char pfit[132];
-    truncate_str(pline, pfit, (size_t)(cols - 4));
-    draw_line(2, mid, COL_MUTED, pfit);
+    draw_text(lo, 2, mid, COL_MUTED, pline);
 
-    draw_line(2, mid + 2, COL_OK, "Press A to Launch via xsdk_launch  |  Press B to Cancel");
-    draw_divider(mid + 3, cols);
+    draw_bar(lo, 1, mid + 2, lo->cols - 2, COL_SEL_BG);
+    draw_text_bold(lo, 2, mid + 2, COL_SEL_TEXT, "[A] Launch XEX  |  [B] Cancel");
+    draw_divider(lo, mid + 3);
 }
 
 void gh_ui_render(const AppState *app)
 {
-    const int32_t cols = (int32_t)(app->screen_width / XSDK_TEXT_CELL_WIDTH);
-    const int32_t rows = (int32_t)(app->screen_height / XSDK_TEXT_CELL_HEIGHT);
+    const UiLayout lo = compute_layout(app->screen_width, app->screen_height);
 
     xsdk_gpu_set_target(app->screen_width, app->screen_height);
-    render_header_footer(app, cols, rows);
+    render_header_footer(app, &lo);
 
     if (app->confirm_launch_open) {
-        render_confirm_modal(app, cols, rows);
+        render_confirm_modal(app, &lo);
         return;
     }
 
     switch (app->active_section) {
-    case GH_SECTION_HOME:          render_home(app, cols, rows); break;
-    case GH_SECTION_LIBRARY:       render_library(app, cols, rows); break;
-    case GH_SECTION_SEARCH:        render_search(app, cols, rows); break;
-    case GH_SECTION_COVERS:        render_covers(app, cols); break;
-    case GH_SECTION_CATEGORIES:    render_categories(app, cols); break;
-    case GH_SECTION_CATALOG:       render_catalog(app, cols, rows); break;
-    case GH_SECTION_DOWNLOADS:     render_downloads(cols); break;
-    case GH_SECTION_QUEUE:         render_queue(cols); break;
-    case GH_SECTION_STORAGE:       render_storage(app, cols); break;
-    case GH_SECTION_SETTINGS:      render_settings(app, cols); break;
-    case GH_SECTION_NOTIFICATIONS: render_notifications(app, cols, rows); break;
-    case GH_SECTION_SAFETY:        render_safety(app, cols); break;
-    case GH_SECTION_ABOUT:         render_about(app, cols); break;
+    case GH_SECTION_HOME:          render_home(app, &lo); break;
+    case GH_SECTION_LIBRARY:       render_library(app, &lo); break;
+    case GH_SECTION_SEARCH:        render_search(app, &lo); break;
+    case GH_SECTION_COVERS:        render_covers(app, &lo); break;
+    case GH_SECTION_CATEGORIES:    render_categories(app, &lo); break;
+    case GH_SECTION_CATALOG:       render_catalog(app, &lo); break;
+    case GH_SECTION_DOWNLOADS:     render_downloads(&lo); break;
+    case GH_SECTION_QUEUE:         render_queue(&lo); break;
+    case GH_SECTION_STORAGE:       render_storage(app, &lo); break;
+    case GH_SECTION_SETTINGS:      render_settings(app, &lo); break;
+    case GH_SECTION_NOTIFICATIONS: render_notifications(app, &lo); break;
+    case GH_SECTION_SAFETY:        render_safety(app, &lo); break;
+    case GH_SECTION_ABOUT:         render_about(app, &lo); break;
     default: break;
     }
 }
