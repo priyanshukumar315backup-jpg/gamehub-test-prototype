@@ -21,7 +21,8 @@ enum {
     GH_BEGIN_TIMEOUT_MS = 5000,
 };
 
-static const uint32_t GH_CLEAR_ARGB = 0xFF0E1624u;
+// Deep dark navy backdrop for strong text & selection contrast on 4:3 SD and 16:9 HD TVs.
+static const uint32_t GH_CLEAR_ARGB = 0xFF081222u;
 
 // Keep AppState static in BSS (off the 1 MB main thread stack per xsdk docs/PITFALLS.md).
 static AppState g_app;
@@ -108,9 +109,9 @@ int main(void)
     g_app.launched_from_usb = contains_ci_word(g_app.log_path, "usb") ||
                               contains_ci_word(g_app.log_path, "mass");
 
-    xsdk_log_write("gamehub: v0.1.0 startup (Phase 1 - strictly read-only discovery)");
+    xsdk_log_write("gamehub: v0.2.0 startup (UI, Branding & 4:3/16:9 Safe-Area - read-only)");
     xsdk_log_write("gamehub: active log path: %s", g_app.log_path);
-    gh_notify_add(&g_app, GH_NOTIFY_INFO, "GameHub v0.1 started in Read-Only Safety Mode.");
+    gh_notify_add(&g_app, GH_NOTIFY_INFO, "GameHub v0.2 started in Read-Only Safety Mode.");
     if (!g_app.launched_from_usb) {
         gh_notify_add(&g_app, GH_NOTIFY_WARN, "Log path is generic (game:); verify Usb0: launch.");
     }
@@ -142,7 +143,7 @@ int main(void)
     g_app.screen_height = height;
     xsdk_log_write("gamehub: display ready (%ux%u)", (unsigned)width, (unsigned)height);
 
-    // Initialize read-only subsystems
+    // Initialize read-only subsystems (untouched from v0.1)
     gh_catalog_init(&g_app);
     gh_storage_refresh(&g_app);
     gh_library_scan_readonly(&g_app);
