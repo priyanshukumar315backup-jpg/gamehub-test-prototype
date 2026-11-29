@@ -1,75 +1,83 @@
+
 name: Build GameHub (.xex)
 
 on:
-workflow_dispatch:
-inputs:
-xsdk_commit:
-description: ‘Optional xsdk git commit SHA to pin (leave blank for latest main)’
-required: false
-default: ‘’
-push:
-branches:
-- main
-- gamehub-v0.1-review
-paths:
-- ‘CMakeLists.txt’
-- ‘src/**’
-- ‘scripts/build_linux.sh’
-- ‘.github/workflows/build-xex.yml’
+  workflow_dispatch:
+    inputs:
+      xsdk_commit:
+        description: "Optional xsdk git commit SHA to pin (leave blank for latest main)"
+        required: false
+        default: ""
+
+  push:
+    branches:
+      - main
+      - gamehub-v0.1-review
+    paths:
+      - "CMakeLists.txt"
+      - "src/**"
+      - "scripts/build_linux.sh"
+      - ".github/workflows/build-xex.yml"
 
 permissions:
-contents: read
+  contents: read
 
 jobs:
-build-xex:
-runs-on: ubuntu-latest
-container:
-image: debian:trixie
+  build-xex:
+    runs-on: ubuntu-latest
 
-steps:
-  - name: Install Debian 13 build dependencies
-    run: |
-      apt-get update
-      apt-get install -y --no-install-recommends \
-        ca-certificates build-essential bison flex texinfo \
-        libgmp-dev libmpfr-dev libmpc-dev curl xz-utils patch \
-        python3 cmake ninja-build git
-  - name: Checkout repository
-    uses: actions/checkout@v4
-  - name: Restore cached xsdk-gcc toolchain and glslang
-    id: cache-toolchain
-    uses: actions/cache@v4
-    with:
-      path: /root/xsdk-gcc
-      key: xsdk-toolchain-debian13-v1
-  - name: Build xsdk, gamehub_test.xex, and gamehub.xex
-    env:
-      XSDK_COMMIT: ${{ github.event.inputs.xsdk_commit }}
-      PREFIX: /root/xsdk-gcc
-      WORK: /tmp/xsdk-gcc-work
-      XSDK_DIR: /tmp/xsdk
-      GLSLANG_DIR: /tmp/glslang-xenon
-    run: |
-      set -euo pipefail
-      export PATH="/root/xsdk-gcc/bin:$PATH"
-      sed -i 's/\r$//' scripts/build_linux.sh
-      chmod +x scripts/build_linux.sh
-      ./scripts/build_linux.sh 2>&1 | tee build_output.log
-  - name: Upload gamehub.xex, gamehub_test.xex, and build log
-    if: success()
-    uses: actions/upload-artifact@v4
-    with:
-      name: gamehub-xex-artifacts
-      path: |
-        build/gamehub.xex
-        build/gamehub_test.xex
-        build_output.log
-      retention-days: 30
-  - name: Upload build log on failure
-    if: failure()
-    uses: actions/upload-artifact@v4
-    with:
-      name: gamehub-failed-log
-      path: build_output.log
-      if-no-files-found: warn
-      retention-days: 7
+    container:
+      image: debian:trixie
+
+    steps:
+      - name: Install Debian 13 build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates build-essential bison flex texinfo \
+            libgmp-dev libmpfr-dev libmpc-dev curl xz-utils patch \
+            python3 cmake ninja-build git
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore cached xsdk-gcc toolchain and glslang
+        id: cache-toolchain
+        uses: actions/cache@v4
+        with:
+          path: /root/xsdk-gcc
+          key: xsdk-toolchain-debian13-v1
+
+      - name: Build xsdk, gamehub_test.xex, and gamehub.xex
+        env:
+          XSDK_COMMIT: ${{ github.event.inputs.xsdk_commit }}
+          PREFIX: /root/xsdk-gcc
+          WORK: /tmp/xsdk-gcc-work
+          XSDK_DIR: /tmp/xsdk
+          GLSLANG_DIR: /tmp/glslang-xenon
+        run: |
+          set -euo pipefail
+          export PATH="/root/xsdk-gcc/bin:$PATH"
+          sed -i 's/\r$//' scripts/build_linux.sh
+          chmod +x scripts/build_linux.sh
+          ./scripts/build_linux.sh 2>&1 | tee build_output.log
+
+      - name: Upload gamehub.xex, gamehub_test.xex, and build log
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gamehub-xex-artifacts
+          path: |
+            build/gamehub.xex
+            build/gamehub_test.xex
+            build_output.log
+          retention-days: 30
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gamehub-failed-log
+          path: build_output.log
+          if-no-files-found: warn
+          retention-days: 7
