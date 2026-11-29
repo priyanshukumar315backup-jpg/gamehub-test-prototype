@@ -1,23 +1,22 @@
-
 name: Build GameHub (.xex)
 
 on:
   workflow_dispatch:
     inputs:
       xsdk_commit:
-        description: "Optional xsdk git commit SHA to pin (leave blank for latest main)"
+        description: 'Optional xsdk git commit SHA to pin (leave blank for latest main)'
         required: false
-        default: ""
-
+        default: ''
   push:
     branches:
       - main
       - gamehub-v0.1-review
+      - gamehub-v0.2-ui
     paths:
-      - "CMakeLists.txt"
-      - "src/**"
-      - "scripts/build_linux.sh"
-      - ".github/workflows/build-xex.yml"
+      - 'CMakeLists.txt'
+      - 'src/**'
+      - 'scripts/build_linux.sh'
+      - '.github/workflows/build-xex.yml'
 
 permissions:
   contents: read
@@ -25,7 +24,6 @@ permissions:
 jobs:
   build-xex:
     runs-on: ubuntu-latest
-
     container:
       image: debian:trixie
 
