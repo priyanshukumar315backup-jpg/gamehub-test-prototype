@@ -540,19 +540,14 @@ bool gh_covers_draw(uint32_t title_id,
             const NTSTATUS create_st = xsdk_texture_create(&g_gpu_covers.textures[slot], XSDK_FORMAT_A8R8G8B8,
                                                            img_w, img_h, 1u, true);
             if (NT_SUCCESS(create_st)) {
-                const NTSTATUS upload_st = xsdk_texture_upload(&g_gpu_covers.textures[slot], 0u,
-                                                               g_decode_pixels, img_w * 4u);
-                if (NT_SUCCESS(upload_st)) {
-                    xsdk_gpu_invalidate(g_gpu_covers.textures[slot].address,
-                                        g_gpu_covers.textures[slot].size_bytes);
-                    g_gpu_covers.texture_allocated[slot] = true;
-                    g_lru.slots[slot].width = img_w;
-                    g_lru.slots[slot].height = img_h;
-                    g_lru.slots[slot].loaded_ok = true;
-                } else {
-                    xsdk_log_write("gamehub: cover texture upload failed: 0x%08X", (unsigned)upload_st);
-                    xsdk_texture_free(&g_gpu_covers.textures[slot]);
-                }
+                // xsdk_texture_upload() returns void (writes pixels into the created GPU texture).
+                xsdk_texture_upload(&g_gpu_covers.textures[slot], 0u, g_decode_pixels, img_w * 4u);
+                xsdk_gpu_invalidate(g_gpu_covers.textures[slot].address,
+                                    g_gpu_covers.textures[slot].size_bytes);
+                g_gpu_covers.texture_allocated[slot] = true;
+                g_lru.slots[slot].width = img_w;
+                g_lru.slots[slot].height = img_h;
+                g_lru.slots[slot].loaded_ok = true;
             } else {
                 xsdk_log_write("gamehub: cover texture create failed: 0x%08X", (unsigned)create_st);
             }
@@ -593,3 +588,4 @@ bool gh_covers_draw(uint32_t title_id, const char *game_path, int32_t x, int32_t
 }
 
 #endif // GAMEHUB_HOST_TEST
+
