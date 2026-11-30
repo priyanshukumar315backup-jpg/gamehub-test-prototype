@@ -8,6 +8,7 @@
 
 #if defined(GAMEHUB_ENABLE_NETWORK) && !defined(GAMEHUB_HOST_TEST)
 #include <arpa/inet.h>
+#include <sys/socket.h>
 #include <curl/curl.h>
 #include <pthread.h>
 #include "xsdk/log.h"
@@ -683,9 +684,10 @@ void gh_net_catalog_probe_link(NetCatalogState *out_state)
         struct in_addr addr;
         memset(&addr, 0, sizeof(addr));
         if (xsdk_net_address(&addr) == 0) {
-            const char *s = inet_ntoa(addr);
-            if (s != NULL) {
-                snprintf(ip_buf, sizeof(ip_buf), "%s", s);
+            char formatted[24];
+            memset(formatted, 0, sizeof(formatted));
+            if (inet_ntop(AF_INET, &addr, formatted, (socklen_t)sizeof(formatted)) != NULL) {
+                snprintf(ip_buf, sizeof(ip_buf), "%s", formatted);
             }
         }
     }
