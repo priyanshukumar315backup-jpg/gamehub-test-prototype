@@ -581,16 +581,8 @@ static void *net_worker_main(void *arg)
         opts_ok = opts_ok && (curl_easy_setopt(curl, CURLOPT_CAINFO, ca_path) == CURLE_OK);
         opts_ok = opts_ok && (curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L) == CURLE_OK);
         opts_ok = opts_ok && (curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L) == CURLE_OK);
-#ifdef CURLOPT_PROTOCOLS_STR
         opts_ok = opts_ok && (curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https") == CURLE_OK);
-#else
-        opts_ok = opts_ok && (curl_easy_setopt(curl, CURLOPT_PROTOCOLS, (long)CURLPROTO_HTTPS) == CURLE_OK);
-#endif
-#ifdef CURLOPT_REDIR_PROTOCOLS_STR
         opts_ok = opts_ok && (curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https") == CURLE_OK);
-#else
-        opts_ok = opts_ok && (curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, (long)CURLPROTO_HTTPS) == CURLE_OK);
-#endif
         opts_ok = opts_ok && (curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L) == CURLE_OK);
         opts_ok = opts_ok && (curl_easy_setopt(curl, CURLOPT_TIMEOUT, 25L) == CURLE_OK);
         opts_ok = opts_ok && (curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L) == CURLE_OK);
